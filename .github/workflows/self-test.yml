@@ -26,7 +26,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -64,25 +64,50 @@ jobs:
           RUBY
 
       - name: Check shell syntax
-        run: bash -n action.sh
+        run: |
+          shopt -s nullglob
+          bash -n action.sh test/*.sh
 
       - name: ShellCheck
         run: |
+          shopt -s nullglob
           command -v shellcheck >/dev/null 2>&1 || {
             echo "::error::shellcheck is not installed on this runner"
             exit 1
           }
-          shellcheck action.sh
+          shellcheck action.sh test/*.sh
 
+      - name: Assert failure paths annotate
+        run: ./test/failure-annotations.sh
+
+      - name: Assert strict provenance behavior
+        run: ./test/strict-provenance.sh
+
+      - name: Assert no-repo-config behavior
+        run: ./test/no-repo-config.sh
+
+  # Every runner label README lists as supported. Keep the two in step: a
+  # label belongs in one of these matrices or it does not belong in the table.
   console:
-    name: Console mode
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    name: Console mode (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-latest
+          - ubuntu-24.04
+          - ubuntu-slim
+          - ubuntu-24.04-arm
+          - macos-latest
+          - macos-15
+          - macos-26
     steps:
       - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -99,15 +124,23 @@ jobs:
           EXIT_CODE: ${{ steps.run_pinprick.outputs['exit-code'] }}
         run: test "${EXIT_CODE}" = "0"
 
-  console_macos:
-    name: Console mode (macOS)
-    runs-on: macos-15
+  # Public-preview images, held out of the required conclusion check so an
+  # image that is unavailable or in flux cannot block every pull request.
+  console_preview:
+    name: Console mode (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-26.04
+          - ubuntu-26.04-arm
     steps:
       - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -132,7 +165,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -188,6 +221,53 @@ jobs:
           OUTCOME: ${{ steps.findings_fail.outcome }}
         run: test "${OUTCOME}" = "failure"
 
+      - name: Create repo-config fixture
+        id: repo_config_fixture
+        env:
+          SOURCE_FIXTURE: ${{ steps.fixture.outputs.path }}
+        run: |
+          fixture="${RUNNER_TEMP}/pinprick-repo-config"
+          mkdir -p "${fixture}"
+          cp -R "${SOURCE_FIXTURE}/." "${fixture}/"
+          cat > "${fixture}/.pinprick.toml" <<'TOML'
+          [ignore]
+          patterns = ["piped to shell"]
+          TOML
+          printf 'path=%s\n' "${fixture}" >> "${GITHUB_OUTPUT}"
+
+      - name: Repository config suppresses findings
+        id: findings_with_repo_config
+        uses: ./
+        with:
+          advanced-security: false
+          fail-on-findings: false
+          path: ${{ steps.repo_config_fixture.outputs.path }}
+
+      - name: Assert repository config behavior
+        env:
+          OUTCOME: ${{ steps.findings_with_repo_config.outcome }}
+          EXIT_CODE: ${{ steps.findings_with_repo_config.outputs['exit-code'] }}
+        run: |
+          test "${OUTCOME}" = "success"
+          test "${EXIT_CODE}" = "0"
+
+      - name: No-repo-config restores suppressed finding
+        id: findings_no_repo_config
+        uses: ./
+        with:
+          advanced-security: false
+          fail-on-findings: false
+          no-repo-config: true
+          path: ${{ steps.repo_config_fixture.outputs.path }}
+
+      - name: Assert repository config was ignored
+        env:
+          OUTCOME: ${{ steps.findings_no_repo_config.outcome }}
+          EXIT_CODE: ${{ steps.findings_no_repo_config.outputs['exit-code'] }}
+        run: |
+          test "${OUTCOME}" = "success"
+          test "${EXIT_CODE}" = "1"
+
       - name: Invalid version fails
         id: invalid_version
         continue-on-error: true
@@ -203,6 +283,32 @@ jobs:
           OUTCOME: ${{ steps.invalid_version.outcome }}
         run: test "${OUTCOME}" = "failure"
 
+      - name: Create empty fixture
+        id: empty_fixture
+        run: |
+          fixture="${RUNNER_TEMP}/pinprick-empty"
+          mkdir -p "${fixture}"
+          printf 'path=%s\n' "${fixture}" >> "${GITHUB_OUTPUT}"
+
+      - name: Engine error fails
+        id: engine_error
+        continue-on-error: true
+        uses: ./
+        with:
+          advanced-security: true
+          fail-on-findings: false
+          path: ${{ steps.empty_fixture.outputs.path }}
+
+      - name: Assert engine error behavior
+        env:
+          OUTCOME: ${{ steps.engine_error.outcome }}
+          EXIT_CODE: ${{ steps.engine_error.outputs['exit-code'] }}
+          SARIF_FILE: ${{ steps.engine_error.outputs['sarif-file'] }}
+        run: |
+          test "${OUTCOME}" = "failure"
+          test "${EXIT_CODE}" = "2"
+          test -z "${SARIF_FILE}"
+
   sarif:
     name: SARIF mode
     if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
@@ -213,20 +319,32 @@ jobs:
       security-events: write # advanced-security uploads pinprick SARIF to code scanning
     steps:
       - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Run local pinprick action
+        id: run_pinprick
         uses: ./
         with:
           advanced-security: true
           fail-on-findings: false
           path: .
 
+      - name: Assert SARIF content and output
+        env:
+          SARIF_FILE: ${{ steps.run_pinprick.outputs['sarif-file'] }}
+        run: |
+          test -n "${SARIF_FILE}"
+          test -s "${SARIF_FILE}"
+          jq -e '.runs[0].tool.driver.name == "pinprick"' "${SARIF_FILE}"
+          jq -e '(.runs[0].results | type) == "array"' "${SARIF_FILE}"
+
   conclusion:
     name: conclusion
-    needs: [validate, console, console_macos, contract, sarif]
+    # console_preview is deliberately absent: preview images report but do not
+    # gate. needs.console.result aggregates every leg of that matrix.
+    needs: [validate, console, contract, sarif]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     if: always()
@@ -235,12 +353,10 @@ jobs:
         env:
           VALIDATE: ${{ needs.validate.result }}
           CONSOLE: ${{ needs.console.result }}
-          CONSOLE_MACOS: ${{ needs.console_macos.result }}
           CONTRACT: ${{ needs.contract.result }}
           SARIF: ${{ needs.sarif.result }}
         run: |
           test "${VALIDATE}" = "success"
           test "${CONSOLE}" = "success"
-          test "${CONSOLE_MACOS}" = "success"
           test "${CONTRACT}" = "success"
           [[ "${SARIF}" == "success" || "${SARIF}" == "skipped" ]]

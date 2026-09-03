@@ -18,6 +18,17 @@ check:
         skipped+=("$2 (brew install $3)")
     }
     run diff git diff --check
+    shopt -s nullglob
+    shell_files=(action.sh test/*.sh)
+    run shell-syntax bash -n "${shell_files[@]}"
+    if command -v shellcheck &>/dev/null; then
+        run shellcheck shellcheck "${shell_files[@]}"
+    else
+        skip shellcheck shellcheck shellcheck
+    fi
+    for test_script in test/*.sh; do
+        run "$(basename "${test_script}")" "${test_script}"
+    done
     if command -v zizmor &>/dev/null; then
         run audit zizmor --persona auditor .
     else
@@ -29,7 +40,7 @@ check:
         skip pinprick-audit pinprick pinprick
     fi
     if command -v lychee &>/dev/null; then
-        run lychee lychee --config lychee.toml README.md
+        run lychee lychee --config lychee.toml README.md RELEASING.md
     else
         skip lychee lychee lychee
     fi
@@ -55,12 +66,12 @@ pinprick-audit:
 
 # Check README links
 lychee:
-    lychee --config lychee.toml README.md
+    lychee --config lychee.toml README.md RELEASING.md
 
 # Setup
 
 # fleet:block install-hooks
-# Install git hooks (DCO sign-off + pre-push checks). Run once per clone.
+# Install git hooks (AI trailer guard + DCO sign-off + pre-push checks). Run once per clone.
 install-hooks:
     git config core.hooksPath .githooks
 # fleet:end

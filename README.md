@@ -50,7 +50,7 @@ jobs:
           persist-credentials: false
 
       - name: Run pinprick
-        uses: starhaven-io/pinprick-action@1b185de6c0ab59b2d15b19278bf9d537255ff5a8 # v0.4.1
+        uses: starhaven-io/pinprick-action@f8bc129dec3c77e762c87170a8da66d60678a63c # v0.5.1
 ```
 
 ### Usage without GitHub Advanced Security
@@ -83,7 +83,7 @@ jobs:
           persist-credentials: false
 
       - name: Run pinprick
-        uses: starhaven-io/pinprick-action@1b185de6c0ab59b2d15b19278bf9d537255ff5a8 # v0.4.1
+        uses: starhaven-io/pinprick-action@f8bc129dec3c77e762c87170a8da66d60678a63c # v0.5.1
         with:
           advanced-security: false
 ```
@@ -96,19 +96,35 @@ checks for; bump the SHA when you adopt a newer release.
 
 ```yaml
 - name: Run pinprick
-  uses: starhaven-io/pinprick-action@1b185de6c0ab59b2d15b19278bf9d537255ff5a8 # v0.4.1
+  uses: starhaven-io/pinprick-action@f8bc129dec3c77e762c87170a8da66d60678a63c # v0.5.1
   with:
     fail-on-findings: true
 ```
+
+## Supported runners
+
+| Runner | Architecture |
+| --- | --- |
+| `ubuntu-latest`, `ubuntu-24.04`, `ubuntu-26.04`, `ubuntu-slim` | Linux x64 |
+| `ubuntu-24.04-arm`, `ubuntu-26.04-arm` | Linux ARM64 |
+| `macos-latest`, `macos-15`, `macos-26` | macOS ARM64 |
+
+Support is limited to the labels above. The 26.04 preview labels report through
+a self-test job excluded from the required `conclusion` check. Everything else
+is unsupported, including self-hosted runners, containers, and any environment
+with glibc older than 2.39. pinprick publishes no x86_64 macOS or Windows
+build.
 
 ## Inputs
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `version` | `0.20.1` | pinprick version to install, pinned by default for deterministic runs. Use `latest` for the newest, or an exact version like `v0.20.1`. |
+| `version` | `0.23.1` | pinprick version to install, pinned by default for deterministic runs. Use `latest` for the newest, or an exact version like `v0.23.1`. |
 | `path` | `.` | Repository path to scan. |
 | `advanced-security` | `true` | Emit SARIF and upload it to GitHub code scanning. |
 | `fail-on-findings` | `false` | Fail the workflow when pinprick reports findings. Internal errors always fail. |
+| `strict-provenance` | `false` | Require provenance verification to run: fail instead of warn when the attestation cannot be checked. |
+| `no-repo-config` | `false` | Ignore the scanned repository's `.pinprick.toml` and audit with the global config or defaults. Recommended when auditing repositories you don't control, so their config cannot suppress findings. |
 
 pinprick currently supports severity filtering through `.pinprick.toml`, not an
 audit CLI flag, so this action does not expose a `min-severity` input.
@@ -118,7 +134,7 @@ audit CLI flag, so this action does not expose a `min-severity` input.
 | Output | Description |
 | --- | --- |
 | `exit-code` | pinprick audit exit code. |
-| `sarif-file` | Filepath to the SARIF results when `advanced-security: true`. |
+| `sarif-file` | Filepath to usable SARIF results when `advanced-security: true` and the audit exits 0 or 1. |
 
 ## Permissions
 
@@ -134,6 +150,25 @@ that runs pinprick.
 The action passes the workflow's `GITHUB_TOKEN` to pinprick so it can fetch and
 audit external action source when the job permissions allow it. Without a token,
 pinprick still scans local workflow `run:` blocks and local actions.
+
+## Provenance verification
+
+Every install verifies the downloaded archive's sha256 digest against the
+GitHub release metadata, then attempts to verify the release's provenance
+attestation with `gh attestation verify`.
+
+Verification fails open by default: when `gh` is missing or too old, or no
+GitHub token is available, the action warns and continues on the strength of
+the checksum alone. Set `strict-provenance: true` to require that verification
+actually ran, turning every unverifiable condition, including engine releases
+that predate attestations, into a hard failure:
+
+```yaml
+- name: Run pinprick
+  uses: starhaven-io/pinprick-action@f8bc129dec3c77e762c87170a8da66d60678a63c # v0.5.1
+  with:
+    strict-provenance: true
+```
 
 ## Exit Behavior
 
@@ -155,6 +190,11 @@ Each release of this action pins a specific pinprick version through the
 pinprick build on every run. To move to a newer pinprick, bump the action to a
 release whose default targets it, or set `version` yourself (including
 `latest`, if you accept non-deterministic installs).
+
+There is deliberately no floating major tag such as `@v1`: a mutable tag
+resolved at run time is exactly the pattern pinprick audits workflows for.
+Pin a full commit SHA with the release tag in a trailing comment, as every
+example above does, and bump it deliberately when adopting a new release.
 
 <!-- fleet:block license-section -->
 

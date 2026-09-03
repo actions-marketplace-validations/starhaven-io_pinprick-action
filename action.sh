@@ -9,12 +9,43 @@
 set -euo pipefail
 
 # Emit a GitHub Actions workflow command: note <level> <message...>
+# Writes to stderr, which the runner also scans for workflow commands, so
+# messages stay visible inside command substitutions that capture stdout.
+# Percent signs and newlines are escaped per the workflow-command data
+# convention so a message cannot truncate itself or inject a second command.
 note() {
-    printf '::%s::%s\n' "${1}" "${*:2}"
+    local message="${*:2}"
+    message="${message//'%'/%25}"
+    message="${message//$'\r'/%0D}"
+    message="${message//$'\n'/%0A}"
+    printf '::%s::%s\n' "${1}" "${message}" >&2
 }
 
-# Report an error and abort the step.
+# Fence repository-controlled engine output from workflow-command parsing.
+# Use an unpredictable token; stderr leaves stdout available for SARIF.
+COMMAND_FENCE_TOKEN=""
+
+fence_engine_output() {
+    local token
+    token="$(od -An -N16 -tx1 /dev/urandom)" || token=""
+    token="${token//[[:space:]]/}"
+    [[ "${token}" =~ ^[0-9a-f]{32}$ ]] || die "Could not generate a workflow-command fence token"
+    COMMAND_FENCE_TOKEN="${token}"
+    printf '::stop-commands::%s\n' "${COMMAND_FENCE_TOKEN}" >&2
+}
+
+unfence_engine_output() {
+    [[ -n "${COMMAND_FENCE_TOKEN}" ]] || return 0
+    printf '::%s::\n' "${COMMAND_FENCE_TOKEN}" >&2
+    COMMAND_FENCE_TOKEN=""
+}
+
+# Restore workflow-command processing after unexpected exits.
+trap unfence_engine_output EXIT
+
+# Reopen workflow-command processing before annotating failures.
 die() {
+    unfence_engine_output
     note error "${@}"
     exit 1
 }
@@ -41,16 +72,30 @@ validate_bool() {
 
 github_curl() {
     local url="${1}"
-    local headers=(
-        -H "Accept: application/vnd.github+json"
-        -H "X-GitHub-Api-Version: 2022-11-28"
+    local args=(
+        --proto '=https'
+        --proto-redir '=https'
+        --connect-timeout 10
+        --max-time 300
+        --retry 3
+        --retry-delay 1
+        -fsSL
     )
 
-    if [[ -n "${GITHUB_TOKEN:-}" && "${url}" == https://api.github.com/* ]]; then
-        headers+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+    # The REST headers and token belong to api.github.com only; the asset
+    # download redirects to a CDN that must never see the Authorization
+    # header and has no use for the API version.
+    if [[ "${url}" == https://api.github.com/* ]]; then
+        args+=(
+            -H "Accept: application/vnd.github+json"
+            -H "X-GitHub-Api-Version: 2022-11-28"
+        )
+        if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+            args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+        fi
     fi
 
-    curl --proto '=https' --retry 3 --retry-delay 1 -fsSL "${headers[@]}" "${url}"
+    curl "${args[@]}" "${url}"
 }
 
 target_triple() {
@@ -94,7 +139,9 @@ for asset in assets:
         sys.exit(1)
     print(version)
     print(asset["browser_download_url"])
-    print(digest.removeprefix("sha256:"))
+    # Slicing rather than str.removeprefix keeps old self-hosted
+    # python3 (< 3.9) working.
+    print(digest[len("sha256:"):])
     sys.exit(0)
 
 available = ", ".join(asset.get("name", "<unnamed>") for asset in assets)
@@ -171,27 +218,36 @@ version_requires_attestation() {
     return 0
 }
 
+# Report an unverifiable provenance attestation: fatal under
+# strict-provenance, otherwise a fail-open warning.
+provenance_gap() {
+    if [[ "${PPA_STRICT_PROVENANCE}" == "true" ]]; then
+        die "${*}; failing because strict-provenance is enabled"
+    fi
+    note warning "${*}; skipping pinprick archive provenance verification"
+}
+
 verify_attestation() {
     local archive="${1}"
     local version="${2}"
 
     if ! version_requires_attestation "${version}"; then
-        note warning "pinprick ${version} predates release attestations; skipping provenance verification"
+        provenance_gap "pinprick ${version} predates release attestations"
         return
     fi
 
     if ! have gh; then
-        note warning "gh is not installed; skipping pinprick archive provenance verification"
+        provenance_gap "gh is not installed"
         return
     fi
 
     if ! gh attestation verify --help >/dev/null 2>&1; then
-        note warning "installed gh does not support attestation verification; skipping pinprick archive provenance verification"
+        provenance_gap "installed gh does not support attestation verification"
         return
     fi
 
     if [[ -z "${GITHUB_TOKEN:-}" && -z "${GH_TOKEN:-}" ]]; then
-        note warning "no GitHub token available; skipping pinprick archive provenance verification"
+        provenance_gap "no GitHub token available"
         return
     fi
 
@@ -212,6 +268,9 @@ verify_attestation() {
     die "pinprick archive provenance attestation verification failed"
 }
 
+# Install the requested pinprick release and set PINPRICK_BIN to the verified
+# binary path. A stdout return would put every note/die in this call tree
+# inside a captured stream, so the result travels through a global instead.
 install_pinprick() {
     local version="${1}"
     local target="${2}"
@@ -231,10 +290,14 @@ install_pinprick() {
     local archive="${workdir}/pinprick.tar.gz"
     mkdir -p "${workdir}"
 
-    github_curl "${api_url}" > "${metadata}"
+    if ! github_curl "${api_url}" > "${metadata}"; then
+        die "Could not fetch pinprick release metadata for '${version}'"
+    fi
 
     local release_info
-    release_info="$(parse_release_metadata "${metadata}" "${target}")"
+    if ! release_info="$(parse_release_metadata "${metadata}" "${target}")"; then
+        die "Could not resolve a pinprick ${version} release asset for ${target}"
+    fi
 
     local resolved_version download_url expected_sha actual_sha install_dir
     resolved_version="$(sed -n '1p' <<< "${release_info}")"
@@ -243,48 +306,70 @@ install_pinprick() {
     install_dir="${workdir}/${resolved_version}"
 
     mkdir -p "${install_dir}"
-    github_curl "${download_url}" > "${archive}"
+    if ! github_curl "${download_url}" > "${archive}"; then
+        die "Could not download the pinprick release archive"
+    fi
 
     actual_sha="$(sha256_file "${archive}")"
     if [[ "${actual_sha}" != "${expected_sha}" ]]; then
         die "Downloaded pinprick archive checksum mismatch"
     fi
 
-    # Keep stdout clean: install_pinprick's stdout is captured as the binary
-    # path, so route verification progress to stderr.
-    verify_attestation "${archive}" "${resolved_version}" >&2
+    verify_attestation "${archive}" "${resolved_version}"
 
     tar -xzf "${archive}" -C "${install_dir}"
     chmod +x "${install_dir}/pinprick"
-    "${install_dir}/pinprick" --version >&2
-    echo "${install_dir}/pinprick"
+    # Smoke-test the binary. Bare, this exits through errexit with only the
+    # loader's message and no annotation, which is how a runner too old for the
+    # release build's glibc reports itself.
+    if ! "${install_dir}/pinprick" --version; then
+        die "Installed pinprick ${resolved_version} could not run on this ${target} runner; see the action's supported runners"
+    fi
+    PINPRICK_BIN="${install_dir}/pinprick"
 }
 
 main() {
     validate_bool "advanced-security" "${PPA_ADVANCED_SECURITY}"
     validate_bool "fail-on-findings" "${PPA_FAIL_ON_FINDINGS}"
+    validate_bool "strict-provenance" "${PPA_STRICT_PROVENANCE}"
+    validate_bool "no-repo-config" "${PPA_NO_REPO_CONFIG}"
 
     have curl || die "Cannot install pinprick without curl"
     have tar || die "Cannot install pinprick without tar"
 
-    local target pinprick sarif_file exitcode
+    local target sarif_file exitcode
     target="$(target_triple)"
     note debug "resolved runner target ${target}"
 
-    pinprick="$(install_pinprick "${PPA_VERSION}" "${target}")"
+    install_pinprick "${PPA_VERSION}" "${target}"
     sarif_file="${RUNNER_TEMP}/pinprick.sarif"
 
+    local audit_args=(audit)
+    if [[ "${PPA_NO_REPO_CONFIG}" == "true" ]]; then
+        audit_args+=(--no-repo-config)
+    fi
+
     if [[ "${PPA_ADVANCED_SECURITY}" == "true" ]]; then
-        set_output "sarif-file" "${sarif_file}"
+        fence_engine_output
         set +e
-        "${pinprick}" audit --sarif "${PPA_PATH}" > "${sarif_file}"
+        "${PINPRICK_BIN}" "${audit_args[@]}" --sarif -- "${PPA_PATH}" > "${sarif_file}"
         exitcode="${?}"
         set -e
+        unfence_engine_output
+        # Publish the SARIF path only for clean/findings runs; on an engine
+        # error the file holds whatever partial output preceded the failure,
+        # and a caller using continue-on-error must not upload it.
+        if (( exitcode <= 1 )); then
+            set_output "sarif-file" "${sarif_file}"
+        fi
     else
+        fence_engine_output
         set +e
-        "${pinprick}" audit "${PPA_PATH}"
+        # Keep the fence and repository-controlled output on one ordered stream.
+        "${PINPRICK_BIN}" "${audit_args[@]}" -- "${PPA_PATH}" >&2
         exitcode="${?}"
         set -e
+        unfence_engine_output
     fi
 
     set_output "exit-code" "${exitcode}"

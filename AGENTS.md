@@ -34,10 +34,23 @@ acknowledgement in `README.md` and `action.sh`.
 - `action.sh`: installs pinprick from GitHub releases (checksum-verified) and
   runs `pinprick audit`, translating exit codes into step results.
 - `README.md`: usage, inputs, outputs, permissions, and exit behavior.
+- `RELEASING.md`: automated and manual release procedures.
+- `test/failure-annotations.sh`: hermetic shim harness asserting that
+  action.sh failure paths emit visible `::error` annotations.
+- `test/strict-provenance.sh`: hermetic shim harness asserting fail-open and
+  fail-closed provenance behavior.
+- `test/no-repo-config.sh`: hermetic shim harness asserting that the
+  no-repo-config input is validated and forwarded.
 - `LICENSE`: MIT, for this wrapper only.
 - `lychee.toml`: README link-check configuration.
 - `.github/workflows/self-test.yml`: runs the action against this repo and
   exposes the aggregate `conclusion` check the org ruleset requires.
+- `.github/workflows/engine-latest.yml`: weekly `version: latest` canary for
+  engine release-asset drift.
+- `.github/workflows/release.yml`: verifies merged starhaven-bot engine-version
+  bumps, then creates the next patch tag and GitHub release.
+- `.github/workflows/release-manual.yml`: dispatch-only release path for
+  wrapper changes; conventions in `RELEASING.md`.
 - `.github/workflows/codeql.yml`: actions CodeQL analysis.
 - `.github/workflows/link-check.yml`: weekly README link check.
 - `.github/workflows/zizmor.yml`: GitHub Actions security audit.
@@ -73,16 +86,30 @@ acknowledgement in `README.md` and `action.sh`.
 
 - Conventional Commits: `type(scope): description`. Valid types: `feat`,
   `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`.
-- Sign off every commit with `git commit -s` for DCO (enforced by the
-  `.githooks/commit-msg` hook; run `just install-hooks` once per clone to
-  enable it).
-- When authored with an AI coding agent, add a `Co-Authored-By` trailer after
-  `Signed-off-by`, naming the agent and model. Current example:
-  `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`. Bump the model
-  version as newer ones ship.
+  Mark a breaking change with `!` before the colon (`feat!:`,
+  `feat(scope)!:`).
+- Commits require DCO sign-off. Make all commits with `git commit -s` (enforced
+  by the `.githooks/commit-msg` hook; run `just install-hooks` once per clone).
+- Do not identify an AI tool or model as an author, co-author, committer, or
+  signatory of a commit. Do not name an AI tool or model in `Co-authored-by`,
+  `Assisted-by`, `Co-developed-by`, `Generated-by`, or similar trailers. Human
+  `Co-authored-by` trailers are allowed.
 - Never commit directly to `main`; create a feature branch and open a PR.
-- PR descriptions should contain only a concise summary of changes. Do not add
-  test-plan sections, bot attribution, or generated-with footers.
+- PR descriptions should contain a concise summary of changes. Do not add a
+  standalone test-plan section or checklists.
+- When AI/LLM was used to generate or assist with a pull request, the initial
+  PR description must end with exactly one unformatted line as the last line of
+  the PR body: `AI disclosure: <model> with <how the output was verified>.`
+  This is PR body text, not a commit trailer. Omit the line when no AI/LLM was
+  used.
+- Name the model as its vendor names it, for example `Claude Opus 5`. Do not
+  also name a tool or harness unless the harness is the only identifier. Do not
+  describe what the AI did.
+- Do not format the disclosure as a heading, bullet, bold label, or horizontal
+  rule, and do not add a promotional "generated with" footer.
+- Keep each prose paragraph in a PR description on one source line. Do not
+  hard-wrap PR body prose like a commit message; preserve intentional Markdown
+  line breaks in lists, code blocks, and other structured content.
 - Comments must earn their keep: a comment states a constraint or rationale the
   code cannot express. Never add comments that narrate what the code does,
   restate names, or explain a change to its reviewer.

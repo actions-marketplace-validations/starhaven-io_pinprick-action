@@ -23,7 +23,7 @@ jobs:
     permissions:
       contents: read
       security-events: write # required to upload SARIF results
-    uses: starhaven-io/.github/.github/workflows/reusable-codeql.yml@989b76e2b1ceaf3531da903e288e79929bd2f30e # v2026.07.05.10
+    uses: starhaven-io/.github/.github/workflows/reusable-codeql.yml@9b96b1a5b91cffa111955fdd1ffefe3cb77bf739 # v2026.08.23.1
     with:
       languages: '["actions"]'
       runner: "ubuntu-slim"
