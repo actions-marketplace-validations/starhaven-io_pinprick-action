@@ -16,9 +16,9 @@ jobs:
     name: Check links
     permissions:
       contents: read
-    uses: starhaven-io/.github/.github/workflows/reusable-link-check.yml@9b96b1a5b91cffa111955fdd1ffefe3cb77bf739 # v2026.08.23.1
+    uses: starhaven-io/.github/.github/workflows/reusable-link-check.yml@746939829a9b795660341940930b657bda98e5f4 # v2026.12.22.1
     with:
-      args: "--config lychee.toml README.md RELEASING.md"
+      args: "--config lychee.toml README.md RELEASING.md SECURITY.md"
       build-site: false
       site-directory: ""
       authenticated-github: true

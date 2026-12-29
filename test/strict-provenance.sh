@@ -16,7 +16,7 @@ mkdir -p "${FULL_SHIMS}" "${CURL_ONLY_SHIMS}" "${SANDBOX}/release"
 cat > "${SANDBOX}/release/pinprick" <<'PINPRICK'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "--version" ]]; then
-    echo "pinprick 99.0.0"
+    echo "pinprick ${SHIM_BINARY_VERSION:-99.0.0}"
 fi
 exit 0
 PINPRICK
@@ -38,7 +38,7 @@ write_metadata() {
   "assets": [
     {
       "name": "pinprick-${version}-x86_64-unknown-linux-gnu.tar.gz",
-      "browser_download_url": "https://example.invalid/pinprick.tar.gz",
+      "browser_download_url": "https://github.com/starhaven-io/pinprick/releases/download/v${version}/pinprick-${version}-x86_64-unknown-linux-gnu.tar.gz",
       "digest": "sha256:${ARCHIVE_SHA}"
     }
   ]
@@ -51,11 +51,20 @@ write_metadata 0.6.0 "${SANDBOX}/metadata-old.json"
 cat > "${FULL_SHIMS}/curl" <<'SHIM'
 #!/usr/bin/env bash
 url=""
-for arg in "$@"; do
-    case "${arg}" in
-        https://*) url="${arg}" ;;
+output=""
+while (( $# )); do
+    case "${1}" in
+        -o) output="${2}"; shift ;;
+        https://*) url="${1}" ;;
     esac
+    shift
 done
+if [[ -n "${SHIM_CURL_URL_LOG:-}" ]]; then
+    printf '%s\n' "${url}" >> "${SHIM_CURL_URL_LOG}"
+fi
+if [[ -n "${output}" ]]; then
+    exec > "${output}"
+fi
 if [[ "${url}" == https://api.github.com/* ]]; then
     cat "${SHIM_METADATA}"
 else
@@ -69,8 +78,8 @@ chmod +x "${FULL_SHIMS}/curl"
 # /usr/bin/gh, so action.sh would find the real one and report a different
 # provenance gap. Link in only the tools action.sh shells out to.
 cp "${FULL_SHIMS}/curl" "${CURL_ONLY_SHIMS}/curl"
-for tool in bash env cat cp rm ln tar gzip gunzip sed awk grep od mkdir chmod \
-    sleep sha256sum shasum python3 node; do
+for tool in bash env cat cp rm ln tar gzip gunzip sed awk grep od mkdir mktemp chmod \
+    sleep sha256sum shasum python3; do
     tool_path="$(command -v "${tool}" 2>/dev/null)" || continue
     ln -sf "${tool_path}" "${CURL_ONLY_SHIMS}/${tool}"
 done
@@ -82,11 +91,25 @@ fi
 cat > "${FULL_SHIMS}/gh" <<'SHIM'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "attestation" && "${2:-}" == "verify" && "${3:-}" == "--help" ]]; then
-    [[ "${SHIM_GH_MODE:-success}" != "old" ]]
-    exit
+    if [[ "${SHIM_GH_MODE:-success}" == "old" ]]; then
+        exit 1
+    fi
+    if [[ "${SHIM_GH_MODE:-success}" != "no-signer" ]]; then
+        echo "      --signer-workflow string"
+    fi
+    if [[ "${SHIM_GH_MODE:-success}" != "no-source-ref" ]]; then
+        echo "      --source-ref string"
+    fi
+    if [[ "${SHIM_GH_MODE:-success}" != "no-runner-policy" ]]; then
+        echo "      --deny-self-hosted-runners"
+    fi
+    exit 0
 fi
 if [[ "${1:-}" == "attestation" && "${2:-}" == "verify" ]]; then
-    [[ "${SHIM_GH_MODE:-success}" == "success" ]]
+    if [[ -n "${SHIM_GH_ARGS_LOG:-}" ]]; then
+        printf '%s\n' "$*" >> "${SHIM_GH_ARGS_LOG}"
+    fi
+    [[ "${SHIM_GH_MODE:-success}" != "verify-fail" ]]
     exit
 fi
 exit 1
@@ -97,6 +120,8 @@ run_action() {
     rm -rf "${SANDBOX}/runner-temp"
     mkdir -p "${SANDBOX}/runner-temp"
     : > "${SANDBOX}/output"
+    : > "${SANDBOX}/gh-args"
+    : > "${SANDBOX}/curl-urls"
 
     local exitcode=0
     env -i \
@@ -109,6 +134,9 @@ run_action() {
         SHIM_METADATA="${SANDBOX}/metadata.json" \
         SHIM_ARCHIVE="${SANDBOX}/archive.tar.gz" \
         SHIM_GH_MODE="success" \
+        SHIM_GH_ARGS_LOG="${SANDBOX}/gh-args" \
+        SHIM_CURL_URL_LOG="${SANDBOX}/curl-urls" \
+        SHIM_BINARY_VERSION="99.0.0" \
         PPA_VERSION="99.0.0" \
         PPA_PATH="." \
         PPA_ADVANCED_SECURITY="false" \
@@ -166,20 +194,70 @@ expect_error "old gh fails closed" \
     SHIM_GH_MODE="old" \
     PPA_STRICT_PROVENANCE="true"
 
+expect_error "gh without signer-workflow support fails closed" \
+    "installed gh does not support signer-workflow attestation verification; failing because strict-provenance is enabled" \
+    SHIM_GH_MODE="no-signer" \
+    PPA_STRICT_PROVENANCE="true"
+
+expect_error "gh without source-ref support fails closed" \
+    "installed gh does not support source-ref attestation verification; failing because strict-provenance is enabled" \
+    SHIM_GH_MODE="no-source-ref" \
+    PPA_STRICT_PROVENANCE="true"
+
+expect_error "gh without runner policy support fails closed" \
+    "installed gh cannot reject self-hosted attestation signers; failing because strict-provenance is enabled" \
+    SHIM_GH_MODE="no-runner-policy" \
+    PPA_STRICT_PROVENANCE="true"
+
 expect_error "missing token fails closed" \
     "no GitHub token available; failing because strict-provenance is enabled" \
     PPA_STRICT_PROVENANCE="true"
 
-expect_error "pre-attestation release fails closed" \
+expect_success "explicit pre-attestation release retains non-strict compatibility" \
+    PATH="${CURL_ONLY_SHIMS}" \
+    SHIM_METADATA="${SANDBOX}/metadata-old.json" \
+    SHIM_BINARY_VERSION="0.6.0" \
+    PPA_VERSION="0.6.0"
+
+expect_error "explicit pre-attestation release fails closed" \
     "pinprick 0.6.0 predates release attestations; failing because strict-provenance is enabled" \
     PATH="${CURL_ONLY_SHIMS}" \
     SHIM_METADATA="${SANDBOX}/metadata-old.json" \
     PPA_VERSION="0.6.0" \
     PPA_STRICT_PROVENANCE="true"
 
+expect_error "latest cannot select a pre-attestation release" \
+    "Latest pinprick release 0.6.0 predates release attestations" \
+    PATH="${CURL_ONLY_SHIMS}" \
+    SHIM_METADATA="${SANDBOX}/metadata-old.json" \
+    PPA_VERSION="latest"
+
+grep -qxF "https://api.github.com/repos/starhaven-io/pinprick/releases/latest" \
+    "${SANDBOX}/curl-urls" || {
+        echo "FAIL latest endpoint: floating resolution did not use releases/latest" >&2
+        cat "${SANDBOX}/curl-urls" >&2
+        exit 1
+    }
+echo "ok: latest resolution uses the dedicated floating-release endpoint"
+
 expect_success "verified provenance succeeds under strict mode" \
     GITHUB_TOKEN="shim-token" \
     PPA_STRICT_PROVENANCE="true"
+
+grep -qF -- "--repo starhaven-io/pinprick --signer-workflow starhaven-io/pinprick/.github/workflows/release.yml" \
+    "${SANDBOX}/gh-args" || {
+        echo "FAIL signer-workflow: attestation verification was not bound to the release workflow" >&2
+        cat "${SANDBOX}/gh-args" >&2
+        exit 1
+    }
+echo "ok: attestation verification is bound to the release workflow"
+grep -qF -- "--source-ref refs/heads/main --deny-self-hosted-runners" \
+    "${SANDBOX}/gh-args" || {
+        echo "FAIL attestation policy: source ref or runner policy was not enforced" >&2
+        cat "${SANDBOX}/gh-args" >&2
+        exit 1
+    }
+echo "ok: attestation verification requires main and GitHub-hosted signing"
 
 expect_error "invalid strict value is rejected" \
     "'strict-provenance' must be 'true' or 'false'" \

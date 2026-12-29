@@ -23,6 +23,6 @@ jobs:
     permissions:
       contents: read
       security-events: write # required to upload SARIF results
-    uses: starhaven-io/.github/.github/workflows/reusable-zizmor.yml@9b96b1a5b91cffa111955fdd1ffefe3cb77bf739 # v2026.08.23.1
+    uses: starhaven-io/.github/.github/workflows/reusable-zizmor.yml@746939829a9b795660341940930b657bda98e5f4 # v2026.12.22.1
     with:
       timeout-minutes: 10

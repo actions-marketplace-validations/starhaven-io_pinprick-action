@@ -7,6 +7,11 @@ on:
     paths:
       - ".github/workflows/**"
       - "action.yml"
+      - ".github/scripts/**"
+      - "test/**"
+      - "Gemfile"
+      - "Gemfile.lock"
+      - ".ruby-version"
   schedule:
     - cron: "0 13 * * 1"
   workflow_dispatch:
@@ -23,9 +28,9 @@ jobs:
     permissions:
       contents: read
       security-events: write # required to upload SARIF results
-    uses: starhaven-io/.github/.github/workflows/reusable-codeql.yml@9b96b1a5b91cffa111955fdd1ffefe3cb77bf739 # v2026.08.23.1
+    uses: starhaven-io/.github/.github/workflows/reusable-codeql.yml@746939829a9b795660341940930b657bda98e5f4 # v2026.12.22.1
     with:
-      languages: '["actions"]'
+      languages: '["actions","ruby"]'
       runner: "ubuntu-slim"
       timeout-minutes: 10
       build-mode: ""

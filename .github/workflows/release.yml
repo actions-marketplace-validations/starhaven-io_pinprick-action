@@ -11,6 +11,7 @@ on:
 concurrency:
   group: release
   cancel-in-progress: false
+  queue: max
 
 permissions: {}
 
@@ -21,11 +22,15 @@ defaults:
 jobs:
   release:
     name: Release automated engine bump
-    runs-on: ubuntu-slim
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment:
+      name: release
+      deployment: false
     permissions:
+      actions: read # required to wait for this commit's Self-test workflow run
       checks: read # required to verify the bump PR's required checks
-      contents: write # required to create tags and GitHub releases
+      contents: read # required to validate the release source and engine release
       pull-requests: read # required to validate the merged bump PR
     steps:
       - name: Checkout repository
@@ -67,15 +72,18 @@ jobs:
           echo "eligible=true" >> "${GITHUB_OUTPUT}"
           echo "number=$(jq -r '.[0].number' <<< "${MATCHES}")" >> "${GITHUB_OUTPUT}"
 
+      - name: Set up Ruby
+        if: steps.pr.outputs.eligible == 'true'
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          bundler: none
+
       - name: Validate engine bump
         id: bump
         if: steps.pr.outputs.eligible == 'true'
         env:
           BEFORE_SHA: ${{ github.event.before }}
           COMMIT_SHA: ${{ github.sha }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
-          REPOSITORY: ${{ github.repository }}
         run: |
           if ! git cat-file -e "${BEFORE_SHA}^{commit}"; then
             echo "::error::Could not resolve the pre-push main commit ${BEFORE_SHA}"
@@ -91,46 +99,24 @@ jobs:
           git show "${BEFORE_SHA}:action.yml" > "${RUNNER_TEMP}/action.before.yml"
           git show "${BEFORE_SHA}:README.md" > "${RUNNER_TEMP}/README.before.md"
 
-          ENGINE_VERSION=$(python3 - <<'PY'
-          import os
-          import re
-          from pathlib import Path
-
-          temp = Path(os.environ["RUNNER_TEMP"])
-          old_action = (temp / "action.before.yml").read_text(encoding="utf-8")
-          old_readme = (temp / "README.before.md").read_text(encoding="utf-8")
-          new_action = Path("action.yml").read_text(encoding="utf-8")
-          new_readme = Path("README.md").read_text(encoding="utf-8")
-
-          pattern = re.compile(
-              r'(?ms)^inputs:\n(?:(?!^\S).)*?^  version:\n'
-              r'(?:    [^\n]*\n)*?^    default: "('
-              r'[0-9]+\.[0-9]+\.[0-9]+'
-              r'(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?'
-              r')"$'
+          ENGINE_VERSION=$(
+            ruby .github/scripts/validate-engine-bump.rb \
+              "${RUNNER_TEMP}/action.before.yml" \
+              "${RUNNER_TEMP}/README.before.md" \
+              action.yml \
+              README.md
           )
 
-          def version(content: str, label: str) -> str:
-              match = pattern.search(content)
-              if not match:
-                  raise SystemExit(f"could not find a SemVer version default in {label}")
-              return match.group(1)
+          echo "engine_version=${ENGINE_VERSION}" >> "${GITHUB_OUTPUT}"
 
-          old = version(old_action, "the previous action.yml")
-          new = version(new_action, "action.yml")
-          if old == new:
-              raise SystemExit("the pinprick default version did not change")
-          if old_action.count(old) != 3 or old_readme.count(old) != 2:
-              raise SystemExit("the previous version-reference contract has drifted")
-          if new_action != old_action.replace(old, new):
-              raise SystemExit("action.yml contains changes beyond the version replacement")
-          if new_readme != old_readme.replace(old, new):
-              raise SystemExit("README.md contains changes beyond the version replacement")
-
-          print(new)
-          PY
-          )
-
+      - name: Verify merged bump provenance
+        if: steps.pr.outputs.eligible == 'true'
+        env:
+          ENGINE_VERSION: ${{ steps.bump.outputs.engine_version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
           EXPECTED_BRANCH="chore/pin-pinprick-${ENGINE_VERSION}"
           EXPECTED_TITLE="feat: pin pinprick ${ENGINE_VERSION} as the default version"
           PR=$(gh api "repos/${REPOSITORY}/pulls/${PR_NUMBER}")
@@ -161,22 +147,33 @@ jobs:
 
           PINPRICK_RELEASE=$(gh api \
             "repos/starhaven-io/pinprick/releases/tags/v${ENGINE_VERSION}")
-          if ! jq -e '.draft == false' <<< "${PINPRICK_RELEASE}" >/dev/null; then
-            echo "::error::pinprick v${ENGINE_VERSION} is not a published release"
+          if ! jq -e \
+            --arg tag "v${ENGINE_VERSION}" \
+            '.draft == false and .prerelease == false and .tag_name == $tag' \
+            <<< "${PINPRICK_RELEASE}" >/dev/null; then
+            echo "::error::pinprick v${ENGINE_VERSION} is not a published stable release"
             exit 1
           fi
 
-          echo "engine_version=${ENGINE_VERSION}" >> "${GITHUB_OUTPUT}"
+      - name: Wait for merge commit self-test
+        if: steps.pr.outputs.eligible == 'true'
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+        run: ruby .github/scripts/wait-for-self-test.rb
 
       - name: Select action release tag
         id: tag
         if: steps.pr.outputs.eligible == 'true'
         env:
           COMMIT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           mapfile -t EXISTING_TAGS < <(
             git tag --points-at "${COMMIT_SHA}" \
-              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true
+              | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || true
           )
           if (( ${#EXISTING_TAGS[@]} > 1 )); then
             echo "::error::Multiple action release tags already point at ${COMMIT_SHA}"
@@ -188,8 +185,9 @@ jobs:
             CREATE=false
           else
             LATEST_TAG=$(
-              git tag --list \
-                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              gh api --paginate "repos/${REPOSITORY}/releases?per_page=100" \
+                --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+                | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
                 | sort -V \
                 | tail -1 || true
             )
@@ -197,24 +195,29 @@ jobs:
               echo "::error::Could not find the latest action release tag"
               exit 1
             fi
-            TAG=$(python3 - "${LATEST_TAG}" <<'PY'
-          import sys
-
-          major, minor, patch = map(int, sys.argv[1][1:].split("."))
-          print(f"v{major}.{minor}.{patch + 1}")
-          PY
-            )
+            TAG=$(ruby -e 'major, minor, patch = ARGV.fetch(0).delete_prefix("v").split(".").map(&:to_i); puts "v#{major}.#{minor}.#{patch + 1}"' "${LATEST_TAG}")
             CREATE=true
           fi
 
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           echo "create=${CREATE}" >> "${GITHUB_OUTPUT}"
 
+      - name: Mint release token
+        id: release-token
+        if: steps.pr.outputs.eligible == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
       - name: Create action release tag
         if: steps.pr.outputs.eligible == 'true' && steps.tag.outputs.create == 'true'
         env:
           COMMIT_SHA: ${{ github.sha }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
           REPOSITORY: ${{ github.repository }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
@@ -226,7 +229,7 @@ jobs:
         if: steps.pr.outputs.eligible == 'true'
         env:
           ENGINE_VERSION: ${{ steps.bump.outputs.engine_version }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
           REPOSITORY: ${{ github.repository }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
@@ -239,4 +242,5 @@ jobs:
             --repo "${REPOSITORY}" \
             --verify-tag \
             --title "${TAG}" \
-            --notes "Pins pinprick ${ENGINE_VERSION} as the default engine version."
+            --notes "Pins pinprick ${ENGINE_VERSION} as the default engine version." \
+            --generate-notes

@@ -17,14 +17,14 @@ acknowledgement in `README.md` and `action.sh`.
 
 ## Required checks
 
-- Run `just check` before pushing: diff hygiene (`git diff --check`), workflow
-  audit (`zizmor`), action supply-chain audit (`pinprick audit .`), and the
-  README link check (`lychee`).
+- Run `just setup` to install the locked test dependencies with the Ruby version
+  in `.ruby-version`.
+- Run `just check` before pushing: diff hygiene (`git diff --check`), Ruby and
+  shell syntax and ShellCheck, every hermetic test, workflow audit (`zizmor`), action
+  supply-chain audit (`pinprick audit .`), and documentation links (`lychee`).
 - Run `just install-hooks` once per clone so DCO sign-off and the pre-push gate
   are active.
-- After changing `action.sh`, keep it `shellcheck`-clean and re-check the
-  exit-code mapping by hand: 0 stays success, 1 stays success unless
-  `fail-on-findings`, and 2+ fails.
+- After changing `action.sh`, keep it `shellcheck`-clean.
 - Confirm `git status --short` shows only intended changes.
 
 ## Repository structure
@@ -35,16 +35,27 @@ acknowledgement in `README.md` and `action.sh`.
   runs `pinprick audit`, translating exit codes into step results.
 - `README.md`: usage, inputs, outputs, permissions, and exit behavior.
 - `RELEASING.md`: automated and manual release procedures.
+- `SECURITY.md`: private vulnerability-reporting routes and support policy.
+- `.github/scripts/`: locally tested release-contract and self-test gates.
+- `test/download-boundaries.sh`: hermetic transport, credential-scope and
+  workspace-isolation checks for the install step.
 - `test/failure-annotations.sh`: hermetic shim harness asserting that
-  action.sh failure paths emit visible `::error` annotations.
+  action.sh failure paths emit visible `::error` annotations and that the
+  exit-code contract, `action.yml` input wiring and SARIF-before-failure
+  ordering hold.
 - `test/strict-provenance.sh`: hermetic shim harness asserting fail-open and
   fail-closed provenance behavior.
 - `test/no-repo-config.sh`: hermetic shim harness asserting that the
   no-repo-config input is validated and forwarded.
+- `test/release_gating_test.rb`: hermetic release-validation and exact-workflow-run
+  gate checks.
+- `test/conclusion_gating_test.rb`: evaluates self-test's `conclusion` result logic
+  for each triggering event.
 - `LICENSE`: MIT, for this wrapper only.
-- `lychee.toml`: README link-check configuration.
-- `.github/workflows/self-test.yml`: runs the action against this repo and
-  exposes the aggregate `conclusion` check the org ruleset requires.
+- `lychee.toml`: documentation link-check configuration.
+- `.github/workflows/self-test.yml`: runs the action against this repo, gates
+  on the direct-mode zizmor workflow audit, and exposes the aggregate
+  `conclusion` check the org ruleset requires.
 - `.github/workflows/engine-latest.yml`: weekly `version: latest` canary for
   engine release-asset drift.
 - `.github/workflows/release.yml`: verifies merged starhaven-bot engine-version
@@ -52,9 +63,12 @@ acknowledgement in `README.md` and `action.sh`.
 - `.github/workflows/release-manual.yml`: dispatch-only release path for
   wrapper changes; conventions in `RELEASING.md`.
 - `.github/workflows/codeql.yml`: actions CodeQL analysis.
-- `.github/workflows/link-check.yml`: weekly README link check.
+- `.github/workflows/link-check.yml`: weekly fleet-rendered documentation link check.
 - `.github/workflows/zizmor.yml`: GitHub Actions security audit.
+- `.github/workflows/fleet-guard.yml`: verifies fleet-managed policy surfaces.
 - `.github/dependabot.yml`: `github-actions` version updates.
+- `.fleet.yml`: fleet-rendered effective configuration; change its canonical
+  `fleet/repos/pinprick-action.yml` source in the hub, not this copy.
 - `justfile`, `.githooks/`, `.editorconfig`, `.gitignore`: local tooling and
   hygiene shared across the estate.
 - `CLAUDE.md`: compatibility pointer for Claude Code; keep it as `@AGENTS.md`.
@@ -69,8 +83,9 @@ acknowledgement in `README.md` and `action.sh`.
 3. Keep every action reference SHA-pinned with the version in a trailing comment;
    this action audits for exactly that. The
    `github/codeql-action/upload-sarif` pin in `action.yml` is one such reference.
-4. Keep the `version` input pinned by default for deterministic installs; bump it
-   deliberately per release rather than defaulting to `latest`.
+4. Keep the `version` input's default an exact engine release, never `latest`,
+   so installs stay deterministic. Bumps arrive as starhaven-bot
+   `chore/pin-pinprick-*` PRs, the only bumps `release.yml` publishes.
 5. Keep wrapper inputs namespaced as `PPA_*` in `action.yml` and `action.sh` so
    they never clash with pinprick's own environment variables.
 6. Verify the downloaded archive checksum before use; never skip the sha256 check
@@ -102,9 +117,9 @@ acknowledgement in `README.md` and `action.sh`.
   the PR body: `AI disclosure: <model> with <how the output was verified>.`
   This is PR body text, not a commit trailer. Omit the line when no AI/LLM was
   used.
-- Name the model as its vendor names it, for example `Claude Opus 5`. Do not
-  also name a tool or harness unless the harness is the only identifier. Do not
-  describe what the AI did.
+- Name the model with the name and version its vendor uses. Do not also name a
+  tool or harness unless the harness is the only identifier. Do not describe
+  what the AI did.
 - Do not format the disclosure as a heading, bullet, bold label, or horizontal
   rule, and do not add a promotional "generated with" footer.
 - Keep each prose paragraph in a PR description on one source line. Do not

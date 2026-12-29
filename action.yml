@@ -10,17 +10,21 @@ inputs:
     # release.yml validates engine bumps by counting occurrences of the
     # default version string: exactly 3 in this file and 2 in README.md.
     # Keep stray mentions of the pinned version out of both files.
-    description: pinprick version to install. Defaults to "0.23.1", the version this action release pins, so pinned runs stay deterministic. Use "latest" for the newest release, or an exact version like "v0.23.1".
+    description: pinprick version to install. Defaults to "0.37.1", the version this action release pins, so pinned runs stay deterministic. Use "latest" for the newest release, or an exact version like "v0.37.1".
     required: false
-    default: "0.23.1"
+    default: "0.37.1"
   path:
-    description: Repository path to scan.
+    description: Directory to scan. SARIF locations are relative to its Git checkout.
     required: false
     default: "."
   advanced-security:
     description: Upload SARIF results to GitHub code scanning.
     required: false
     default: "true"
+  sarif-category:
+    description: Code scanning category for this upload. Set a unique value for each invocation in the same workflow.
+    required: false
+    default: "pinprick"
   fail-on-findings:
     description: Fail the workflow when pinprick reports findings.
     required: false
@@ -30,9 +34,9 @@ inputs:
     required: false
     default: "false"
   no-repo-config:
-    description: Ignore the scanned repository's .pinprick.toml and audit with the global config or defaults. Use when auditing repositories you do not control, so their config cannot suppress findings.
+    description: Ignore the scanned repository's .pinprick.toml and audit with the global config or defaults. Defaults to true so pull requests cannot suppress their own findings. This option requires pinprick 0.12.0 or newer. Set false only when repository policy is trusted.
     required: false
-    default: "false"
+    default: "true"
 
 outputs:
   exit-code:
@@ -63,10 +67,11 @@ runs:
 
     - name: Upload SARIF file to GitHub code scanning
       if: ${{ inputs.advanced-security == 'true' }}
-      uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+      uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
       with:
         sarif_file: ${{ steps.run-pinprick.outputs.sarif-file }}
-        category: pinprick
+        checkout_path: ${{ steps.run-pinprick.outputs.checkout-path }}
+        category: ${{ inputs.sarif-category }}
 
     - name: Fail on pinprick findings
       if: ${{ inputs.fail-on-findings == 'true' && steps.run-pinprick.outputs.exit-code == '1' }}
